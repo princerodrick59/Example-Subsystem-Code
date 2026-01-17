@@ -31,7 +31,7 @@ public class TalonFX_Intake_WithoutSensor extends SubsystemBase {
    */
   public TalonFX_Intake_WithoutSensor() {
 
-    rollerMotor = new TalonFX(10); // Replace 10 with the actual device ID
+    rollerMotor = new TalonFX(10, "DriveCanivore"); // Replace 10 with the actual device ID
 
     rollerConfig = new TalonFXConfiguration()
                         .withMotorOutput(new MotorOutputConfigs()

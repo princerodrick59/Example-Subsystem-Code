@@ -19,6 +19,7 @@ import com.ctre.phoenix6.controls.VoltageOut;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.GravityTypeValue;
 import com.ctre.phoenix6.signals.InvertedValue;
+import com.ctre.phoenix6.signals.MotorAlignmentValue;
 import com.ctre.phoenix6.signals.NeutralModeValue;
 import edu.wpi.first.wpilibj.DigitalInput;
 import edu.wpi.first.wpilibj2.command.Command;
@@ -49,7 +50,7 @@ public class TalonFX_Elevator_MM extends SubsystemBase {
     elevatorRightFollowerMotor = new TalonFX(16, "DriveCANivore"); // Replace 16 with the actual device ID
 
     // Elevator Follower
-    elevatorFollower = new Follower(15, false); // Replace 15 with the leader motor ID
+    elevatorFollower = new Follower(15, MotorAlignmentValue.Opposed); // Replace 15 with the leader motor ID
     elevatorRightFollowerMotor.setControl(elevatorFollower);
 
     // Set Elevator Bottom Limit

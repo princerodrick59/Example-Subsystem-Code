@@ -19,6 +19,7 @@ import com.ctre.phoenix6.controls.VoltageOut;
 import com.ctre.phoenix6.hardware.TalonFX;
 import com.ctre.phoenix6.signals.GravityTypeValue;
 import com.ctre.phoenix6.signals.InvertedValue;
+import com.ctre.phoenix6.signals.MotorAlignmentValue;
 import com.ctre.phoenix6.signals.NeutralModeValue;
 import edu.wpi.first.wpilibj.DigitalInput;
 import edu.wpi.first.wpilibj2.command.Command;
@@ -49,7 +50,7 @@ public class TalonFX_Elevator_DMM extends SubsystemBase {
     elevatorRightFollowerMotor = new TalonFX(16, "DriveCANivore"); // Replace 16 with the actual device ID
 
     // Elevator Follower
-    elevatorFollower = new Follower(15, false); // Replace 15 with the leader motor ID
+    elevatorFollower = new Follower(15, MotorAlignmentValue.Opposed); // Replace 15 with the leader motor ID & set alignment based on mechanism
     elevatorRightFollowerMotor.setControl(elevatorFollower);
 
     // Set Elevator Bottom Limit
@@ -79,8 +80,8 @@ public class TalonFX_Elevator_DMM extends SubsystemBase {
     // Elevator Position Request
     m_elevatorPositionRequest = new DynamicMotionMagicVoltage(0, //TODO: DYNAMIC MOTION MAGIC IS ONLY AVAILABLE ON CTRE CANIVORE CANBUS
                                   1000, // Set cruise velocity based on mechanism requirements
-                                  1000,  // Set acceleration based on mechanism requirements
-                                  1000) // Set jerk based on mechanism requirements
+                                  1000) // Set acceleration based on mechanism requirements
+                                  .withJerk(100) // Set jerk based on mechanism requirements - Optional
                                   .withSlot(0);
     // Voltage Request
     m_voltageRequest = new VoltageOut(0.0);
