@@ -1,7 +1,7 @@
 package frc.robot.subsystems.LimelightGlobalPose;
 
-import org.littletonrobotics.junction.Logger;
 
+import dev.doglog.DogLog;
 import edu.wpi.first.math.Matrix;
 import edu.wpi.first.math.VecBuilder;
 import edu.wpi.first.math.numbers.N1;
@@ -37,7 +37,7 @@ public class Vision {
             mt1ValidPose = false;
           }
     
-          Logger.recordOutput("Subsystems/VisionSubsystem/MegaTag1/Pose2D", mt1Result.pose);
+          DogLog.log("Subsystems/VisionSubsystem/MegaTag1/Pose2D", mt1Result.pose);
     
           if (mt1ValidPose) {
             m_swerveSubsystem.addVisionMeasurement(mt1Result.pose, mt1Result.timestampSeconds, getMegaTag1StdDevs(mt1Result));
@@ -57,7 +57,7 @@ public class Vision {
             mt2ValidPose = false;
           }
     
-          Logger.recordOutput("Subsystems/VisionSubsystem/MegaTag2/Pose2D", mt2Result.pose);
+          DogLog.log("Subsystems/VisionSubsystem/MegaTag2/Pose2D", mt2Result.pose);
     
           if (mt2ValidPose) {
             m_swerveSubsystem.addVisionMeasurement(mt2Result.pose, mt2Result.timestampSeconds, getEstimationStdDevsLimelightMT2(mt2Result));
@@ -103,9 +103,9 @@ public class Vision {
     estStdDevs.times((1 + avgAmbiguity) * 5);
 
     // Log the values
-    Logger.recordOutput("Subsystems/VisionSubsystem/MegaTag1/Average Ambiguity", avgAmbiguity);
-    Logger.recordOutput("Subsystems/VisionSubsystem/MegaTag1/Num Tags", numTags);
-    Logger.recordOutput("Subsystems/VisionSubsystem/MegaTag1/Average Distance", avgDist);
+    DogLog.log("Subsystems/VisionSubsystem/MegaTag1/Average Ambiguity", avgAmbiguity);
+    DogLog.log("Subsystems/VisionSubsystem/MegaTag1/Num Tags", numTags);
+    DogLog.log("Subsystems/VisionSubsystem/MegaTag1/Average Distance", avgDist);
 
     // If the average distance is too far, return very high std devs to ignore the pose
     if (numTags == 1 && avgDist > 1.5) {
