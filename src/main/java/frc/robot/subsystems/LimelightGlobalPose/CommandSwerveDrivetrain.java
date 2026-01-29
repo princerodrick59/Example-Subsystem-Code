@@ -37,12 +37,6 @@ import frc.robot.generated.TunerConstants.TunerSwerveDrivetrain;
 public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Subsystem {
 
 
-    //Booleans to enable/disable
-    boolean useLLmt1 = true;
-    boolean useLLmt2 = true;
-
-    private Vision m_visionSubsystem = new Vision(this, "limelight-reef");
-
 
     private static final double kSimLoopPeriod = 0.005; // 5 ms
     private Notifier m_simNotifier = null;
@@ -285,13 +279,6 @@ public class CommandSwerveDrivetrain extends TunerSwerveDrivetrain implements Su
             });
         }
 
-
-        if (useLLmt1) {
-            m_visionSubsystem.setUpLimeLightMegaTag1();
-        }
-        if (useLLmt2) {
-            m_visionSubsystem.setUpLimeLightMegaTag2();
-        }
     }
 
 
