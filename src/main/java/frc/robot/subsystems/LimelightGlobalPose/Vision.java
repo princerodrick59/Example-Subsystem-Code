@@ -1,4 +1,6 @@
-package frc.robot.subsystems.LimelightGlobalPose;
+package frc.robot.subsystems.Drive;
+
+import com.ctre.phoenix6.Utils;
 
 import dev.doglog.DogLog;
 import edu.wpi.first.apriltag.AprilTagFieldLayout;
@@ -14,174 +16,190 @@ import frc.robot.LimelightHelpers;
 import frc.robot.LimelightHelpers.PoseEstimate;
 
 /**
- * Vision subsystem using Figure of Merit (FOM) based localization for Limelight 4 cameras.
+ * Vision subsystem for FRC 2026 REBUILT using two Limelight 4 cameras.
  *
- * How it works:
- * 1. Each cycle, polls all cameras for AprilTag pose estimates
- * 2. Selects the best camera based on closest tag distance (MT2 uses single best tag)
- * 3. Calculates a "Figure of Merit" (FOM) for both vision and odometry
- *    - Lower FOM = more trustworthy
- *    - Vision FOM increases with robot speed, rotation, and tag distance
- *    - Odometry FOM increases over time due to drift (wheel slip, collisions)
- * 4. Uses the FOM ratio to scale standard deviations fed to the pose estimator
- *    - When vision is trusted (low FOM), std devs are lower (tighter fusion)
- *    - When odometry is trusted, std devs are higher (looser fusion)
+ * Uses MegaTag2 for X/Y position estimation (ignores rotation).
+ * Uses MegaTag1 for rotation estimation when multiple tags visible (ignores X/Y).
  *
- * MegaTag1 (MT1): Used for rotation updates only (rejects x,y with infinite std dev)
- * MegaTag2 (MT2): Used for position updates only (rejects rotation with infinite std dev)
+ * IMU Modes:
+ *   Mode 1: Seed internal IMU with external gyro (used when disabled)
+ *   Mode 4: Internal IMU with external assist (used when enabled)
  */
 public class Vision extends SubsystemBase {
 
+    private final CommandSwerveDrivetrain drivetrain;
+
+    // Camera configuration
     private static final String[] CAMERAS = {"limelight-front", "limelight-back"};
 
-    public static final AprilTagFieldLayout aprilTagLayout =
+    // 2026 REBUILT field layout for bounds checking
+    private static final AprilTagFieldLayout FIELD_LAYOUT =
             AprilTagFieldLayout.loadField(AprilTagFields.k2026RebuiltWelded);
 
-    // Rejection thresholds
-    private static final double MAX_AMBIGUITY = 0.3;  // Reject single-tag poses with high ambiguity
-    private static final double MAX_TAG_DISTANCE_MT2 = 5.0;  // Reject MT2 poses from tags beyond 5m
-    private static final double MAX_TAG_DISTANCE_MT1 = 7.0;  // MT1 rotation valid at longer range
-
-    // Standard deviation bases (meters for linear, radians for angular)
-    private static final double LINEAR_STD_DEV_BASE = 0.02;
-    private static final double ANGULAR_STD_DEV_BASE = 0.06;
-
-    // Use large finite value instead of Double.POSITIVE_INFINITY for numerical stability.
-    // WPILib's pose estimator handles this as "effectively ignore this axis".
-    // If pose jumps occur, try Double.POSITIVE_INFINITY instead.
-    private static final double INFINITE_STD_DEV = 999.0;
-
-    // FOM tuning constants
-    private static final double SPEED_WEIGHT = 0.15;      // Vision trust penalty per m/s
-    private static final double ROTATION_WEIGHT = 0.10;   // Vision trust penalty per rad/s
-    private static final double DISTANCE_WEIGHT = 0.08;   // Vision trust penalty per meter to tag
-    private static final double VISION_BASE_FOM = 0.05;   // Base vision FOM (stationary, close to tag)
-    private static final double ODOMETRY_BASE_FOM = 0.15; // Base odometry FOM
-    private static final double ODOMETRY_DRIFT_PER_CYCLE = 0.002;  // Drift accumulation per 20ms cycle
-    private static final double MAX_ODOMETRY_DRIFT = 0.5; // Cap on accumulated drift
-
-    private final CommandSwerveDrivetrain drivetrain;
+    // Connection tracking
     private final Alert[] disconnectedAlerts = new Alert[CAMERAS.length];
     private final long[] lastUpdateTimestamps = new long[CAMERAS.length];
-    private double accumulatedOdometryDrift = 0.0;
+    private static final long CONNECTION_TIMEOUT_US = 250_000; // 250ms
+
+    // Rejection thresholds
+    private static final double MAX_ANGULAR_VELOCITY = 360.0;  // deg/s - reject MT2 while spinning
+    private static final double MAX_AMBIGUITY = 0.3;           // reject ambiguous single-tag poses
+    private static final double MT2_MAX_DISTANCE = 5.0;        // meters
+    private static final double MT1_MAX_DISTANCE = 7.0;        // meters (rotation valid at longer range)
+
+    // Standard deviation bases (scaled by distance and tag count)
+    private static final double MT2_XY_STD_DEV = 0.5;      // meters
+    private static final double MT1_ROTATION_STD_DEV = 2.0; // radians
 
     public Vision(CommandSwerveDrivetrain drivetrain) {
         this.drivetrain = drivetrain;
+
         for (int i = 0; i < CAMERAS.length; i++) {
-            disconnectedAlerts[i] = new Alert(
-                "Vision camera " + CAMERAS[i] + " disconnected", AlertType.kError);
+            disconnectedAlerts[i] = new Alert(CAMERAS[i] + " disconnected", AlertType.kError);
         }
     }
 
     @Override
     public void periodic() {
         var state = drivetrain.getState();
-        double linearSpeed = Math.hypot(state.Speeds.vxMetersPerSecond, state.Speeds.vyMetersPerSecond);
-        double rotationSpeed = Math.abs(state.Speeds.omegaRadiansPerSecond);
-
-        accumulatedOdometryDrift = Math.min(accumulatedOdometryDrift + ODOMETRY_DRIFT_PER_CYCLE, MAX_ODOMETRY_DRIFT);
-
-        PoseEstimate bestMT1 = null;
-        PoseEstimate bestMT2 = null;
-        String bestCameraMT1 = null;
-        String bestCameraMT2 = null;
+        double yaw = state.Pose.getRotation().getDegrees();
+        boolean spinning = Math.toDegrees(Math.abs(state.Speeds.omegaRadiansPerSecond)) > MAX_ANGULAR_VELOCITY;
 
         for (int i = 0; i < CAMERAS.length; i++) {
             String cam = CAMERAS[i];
 
-            boolean connected = checkConnection(cam, i);
+            // Check connection and update driver station alert
+            boolean connected = updateConnection(cam, i);
             disconnectedAlerts[i].set(!connected);
             if (!connected) continue;
 
+            // Configure Limelight IMU mode and send robot heading
             LimelightHelpers.SetIMUMode(cam, DriverStation.isEnabled() ? 4 : 1);
-            LimelightHelpers.SetRobotOrientation(cam, state.Pose.getRotation().getDegrees(), 0, 0, 0, 0, 0);
+            LimelightHelpers.SetRobotOrientation_NoFlush(cam, yaw, 0, 0, 0, 0, 0);
 
-            PoseEstimate mt2 = LimelightHelpers.getBotPoseEstimate_wpiBlue_MegaTag2(cam);
-            if (mt2 != null && mt2.tagCount > 0 && !shouldRejectMT2(mt2)) {
-                if (bestMT2 == null || mt2.avgTagDist < bestMT2.avgTagDist) {
-                    bestMT2 = mt2;
-                    bestCameraMT2 = cam;
-                }
-            }
-
-            PoseEstimate mt1 = LimelightHelpers.getBotPoseEstimate_wpiBlue(cam);
-            if (mt1 != null && mt1.tagCount > 0 && !shouldRejectMT1(mt1)) {
-                if (bestMT1 == null || mt1.avgTagDist < bestMT1.avgTagDist) {
-                    bestMT1 = mt1;
-                    bestCameraMT1 = cam;
-                }
-            }
+            // Process pose estimates
+            processMT2(cam, spinning);
+            processMT1(cam);
         }
 
-        if (bestMT1 != null) {
-            processMT1(bestMT1);
-            DogLog.log("Vision/MT1Camera", bestCameraMT1);
-        }
+        // Batch flush all Limelight updates
+        LimelightHelpers.Flush();
 
-        if (bestMT2 != null) {
-            applyMT2(bestMT2, bestCameraMT2, linearSpeed, rotationSpeed);
-        }
-
-        DogLog.log("Vision/OdometryFOM", ODOMETRY_BASE_FOM + accumulatedOdometryDrift);
+        DogLog.log("Vision/Connected", new boolean[]{isConnected(0), isConnected(1)});
     }
 
-    private void processMT1(PoseEstimate est) {
-        double angularStdDev = ANGULAR_STD_DEV_BASE * est.avgTagDist / est.tagCount;
-        angularStdDev = Math.max(0.01, Math.min(angularStdDev, 1.0));
+    // ======================== CONNECTION ========================
 
-        drivetrain.addVisionMeasurement(est.pose, est.timestampSeconds,
-            VecBuilder.fill(INFINITE_STD_DEV, INFINITE_STD_DEV, angularStdDev));
-    }
+    /**
+     * Updates connection status based on pipeline latency.
+     * If we're receiving valid latency values, the camera is connected.
+     */
+    private boolean updateConnection(String cam, int idx) {
+        long now = RobotController.getFPGATime();
 
-    private void applyMT2(PoseEstimate est, String cam, double linearSpeed, double rotationSpeed) {
-        double visionFOM = VISION_BASE_FOM +
-            (linearSpeed * SPEED_WEIGHT + rotationSpeed * ROTATION_WEIGHT + est.avgTagDist * DISTANCE_WEIGHT);
-        double odometryFOM = ODOMETRY_BASE_FOM + accumulatedOdometryDrift;
-        double trustRatio = visionFOM / (visionFOM + odometryFOM);
-
-        double linearStdDev = LINEAR_STD_DEV_BASE * est.avgTagDist * (0.3 + trustRatio * 2.8);
-        linearStdDev = Math.max(0.01, Math.min(linearStdDev, 2.0));
-
-        if (visionFOM < odometryFOM * 0.5) {
-            accumulatedOdometryDrift = 0.0;
-        } else if (visionFOM < odometryFOM * 0.8) {
-            accumulatedOdometryDrift = Math.max(0, accumulatedOdometryDrift - 0.1);
-        }
-
-        drivetrain.addVisionMeasurement(est.pose, est.timestampSeconds,
-            VecBuilder.fill(linearStdDev, linearStdDev, INFINITE_STD_DEV));
-
-        DogLog.log("Vision/BestCamera", cam);
-        DogLog.log("Vision/Pose", est.pose);
-        DogLog.log("Vision/AvgTagDist", est.avgTagDist);
-        DogLog.log("Vision/VisionFOM", visionFOM);
-        DogLog.log("Vision/TrustRatio", trustRatio);
-        DogLog.log("Vision/LinearStdDev", linearStdDev);
-    }
-
-    private boolean checkConnection(String cam, int idx) {
-        long currentTime = RobotController.getFPGATime();
         if (LimelightHelpers.getLatency_Pipeline(cam) > 0) {
-            lastUpdateTimestamps[idx] = currentTime;
+            lastUpdateTimestamps[idx] = now;
         }
-        return (currentTime - lastUpdateTimestamps[idx]) / 1000 < 250;
+
+        return (now - lastUpdateTimestamps[idx]) < CONNECTION_TIMEOUT_US;
     }
 
-    private boolean shouldRejectMT2(PoseEstimate est) {
-        return isAmbiguous(est) || est.avgTagDist > MAX_TAG_DISTANCE_MT2 || isOutsideField(est.pose);
+    private boolean isConnected(int idx) {
+        return (RobotController.getFPGATime() - lastUpdateTimestamps[idx]) < CONNECTION_TIMEOUT_US;
     }
 
-    private boolean shouldRejectMT1(PoseEstimate est) {
-        return isAmbiguous(est) || est.avgTagDist > MAX_TAG_DISTANCE_MT1 || isOutsideField(est.pose);
+    // ======================== POSE PROCESSING ========================
+
+    /**
+     * Process MegaTag2 for position estimation.
+     * MT2 is ambiguity-free and great for X/Y, but we trust our gyro for rotation.
+     */
+    private void processMT2(String cam, boolean spinning) {
+        PoseEstimate est = LimelightHelpers.getBotPoseEstimate_wpiBlue_MegaTag2(cam);
+
+        if (!isValidEstimate(est, MT2_MAX_DISTANCE) || spinning) return;
+
+        // Calculate std dev: base * multi-tag bonus * distance scaling
+        double stdDev = MT2_XY_STD_DEV
+            * (est.tagCount > 1 ? 0.7 : 1.0)
+            * (1.0 + est.avgTagDist * est.avgTagDist / 30.0);
+
+        drivetrain.addVisionMeasurement(
+            est.pose,
+            Utils.fpgaToCurrentTime(est.timestampSeconds),
+            VecBuilder.fill(stdDev, stdDev, Double.MAX_VALUE)  // trust X/Y, ignore rotation
+        );
+
+        DogLog.log("Vision/" + cam + "/MT2/Pose", est.pose);
+        DogLog.log("Vision/" + cam + "/MT2/TagCount", est.tagCount);
     }
 
-    private boolean isAmbiguous(PoseEstimate est) {
-        return est.tagCount == 1 && est.rawFiducials.length > 0
-            && est.rawFiducials[0].ambiguity > MAX_AMBIGUITY;
+    /**
+     * Process MegaTag1 for rotation estimation.
+     * Only used when seeing 2+ tags (single-tag MT1 has ambiguity issues).
+     */
+    private void processMT1(String cam) {
+        PoseEstimate est = LimelightHelpers.getBotPoseEstimate_wpiBlue(cam);
+
+        if (!isValidEstimate(est, MT1_MAX_DISTANCE) || est.tagCount < 2) return;
+
+        // Calculate std dev: base * distance scaling
+        double stdDev = MT1_ROTATION_STD_DEV
+            * (1.0 + est.avgTagDist * est.avgTagDist / 30.0);
+
+        drivetrain.addVisionMeasurement(
+            est.pose,
+            Utils.fpgaToCurrentTime(est.timestampSeconds),
+            VecBuilder.fill(Double.MAX_VALUE, Double.MAX_VALUE, stdDev)  // ignore X/Y, trust rotation
+        );
+
+        DogLog.log("Vision/" + cam + "/MT1/Pose", est.pose);
     }
 
+    // ======================== VALIDATION ========================
+
+    /**
+     * Validates a pose estimate by checking:
+     * - Valid data from Limelight
+     * - Within max distance threshold
+     * - Low ambiguity (for single-tag)
+     * - Inside field boundaries
+     */
+    private boolean isValidEstimate(PoseEstimate est, double maxDist) {
+        if (!LimelightHelpers.validPoseEstimate(est)) return false;
+        if (est.avgTagDist > maxDist) return false;
+        if (est.tagCount == 1 && est.rawFiducials.length > 0 && est.rawFiducials[0].ambiguity > MAX_AMBIGUITY) return false;
+        return !isOutsideField(est.pose);
+    }
+
+    /**
+     * Checks if pose is outside field boundaries (with 0.5m margin for measurement error).
+     */
     private boolean isOutsideField(Pose2d pose) {
-        return pose.getX() < -0.5 || pose.getX() > aprilTagLayout.getFieldLength() + 0.5
-            || pose.getY() < -0.5 || pose.getY() > aprilTagLayout.getFieldWidth() + 0.5;
+        double x = pose.getX();
+        double y = pose.getY();
+
+        return x < -0.5 || x > FIELD_LAYOUT.getFieldLength() + 0.5
+            || y < -0.5 || y > FIELD_LAYOUT.getFieldWidth() + 0.5;
+    }
+
+    // ======================== PUBLIC API ========================
+
+    /** Returns true if either camera can currently see an AprilTag. */
+    public boolean canSeeTag() {
+        for (int i = 0; i < CAMERAS.length; i++) {
+            if (isConnected(i) && LimelightHelpers.getTV(CAMERAS[i])) return true;
+        }
+        return false;
+    }
+
+    /** Returns true if front Limelight is connected. */
+    public boolean isFrontConnected() {
+        return isConnected(0);
+    }
+
+    /** Returns true if back Limelight is connected. */
+    public boolean isBackConnected() {
+        return isConnected(1);
     }
 }
